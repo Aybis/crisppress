@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CrispPress: compress and convert images and PDFs on your computer</title>
+  <meta name="description" content="CrispPress is a desktop app that converts and compresses images and PDFs in one step. Set a quality or a target file size, compare the result, and export. Nothing is uploaded.">
+  <meta property="og:title" content="CrispPress">
+  <meta property="og:description" content="Convert and compress images and PDFs on your own computer. Set a quality or a target file size.">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#E8EDF0">
+  <link rel="icon" href="icon.png" type="image/png">
+  <link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap bar">
+      <a class="brand" href="#top" aria-label="CrispPress home">
+        <img src="icon.png" alt="" width="32" height="32">
+        <span>CrispPress</span>
+      </a>
+      <nav aria-label="Main">
+        <a class="hide-sm" href="#features">Features</a>
+        <a class="hide-sm" href="#formats">Formats</a>
+        <a href="https://github.com/Aybis/crisppress" rel="noopener">GitHub</a>
+        <a class="btn primary small" href="#download">Download</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" id="top">
+      <h1 id="headline">
+        <span>Smaller files,</span>
+        <span>still crisp.</span>
+      </h1>
+
+      <div class="hero-copy">
+        <p class="lede">CrispPress converts and compresses images and PDFs on your own computer. Pick a format, set a quality or a target file size, check the result next to the original, then export.</p>
+        <div class="cta-row">
+          <a class="btn primary" id="cta" href="#download">Download CrispPress</a>
+          <a class="btn quiet" href="#download" id="cta-all">All downloads</a>
+        </div>
+        <p class="cta-note" id="cta-note">Available for macOS, Windows and Linux.</p>
+      </div>
+
+      <section class="demo" aria-labelledby="demo-title">
+        <h2 id="demo-title" class="sr-only">Try the compression trade-off</h2>
+
+        <figure class="stage" id="stage">
+          <div class="frame">
+            <img id="preview" alt="Preview of the compressed image" width="1600" height="1000">
+            <p class="frame-msg" id="frame-msg" role="status" hidden></p>
+          </div>
+          <figcaption id="caption">Sample image, 1600 × 1000. Drop your own image here to try it.</figcaption>
+        </figure>
+
+        <div class="controls">
+          <fieldset class="field">
+            <legend>Output format</legend>
+            <div class="seg">
+              <label><input type="radio" name="fmt" value="image/webp" checked><span>WebP</span></label>
+              <label><input type="radio" name="fmt" value="image/jpeg"><span>JPEG</span></label>
+            </div>
+          </fieldset>
+
+          <div class="field">
+            <label for="quality">Quality</label>
+            <div class="range-row">
+              <input id="quality" type="range" min="1" max="100" value="82" step="1">
+              <output id="quality-out" for="quality">82</output>
+            </div>
+          </div>
+
+          <dl class="readout" aria-label="File size">
+            <div>
+              <dt id="orig-label">Original</dt>
+              <dd id="orig-size">…</dd>
+            </div>
+            <div>
+              <dt>Compressed</dt>
+              <dd id="comp-size" class="big">…</dd>
+            </div>
+            <div>
+              <dt>Saved</dt>
+              <dd id="saved" class="saved">…</dd>
+            </div>
+          </dl>
+
+          <div class="actions">
+            <label class="btn quiet file">
+              Use your own image
+              <input id="file" type="file" accept="image/*">
+            </label>
+            <button class="btn quiet" id="reset" type="button" hidden>Back to the sample</button>
+          </div>
+
+          <p class="fine">This demo uses your browser's encoder and never leaves this page. The app has finer controls, including a target file size.</p>
+          <p class="sr-only" id="announce" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+    </section>
+
+    <section class="band" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <h2 id="features-title">Built around the size you need</h2>
+        <dl class="rows">
+          <div class="row">
+            <dt>Set a target size</dt>
+            <dd>Type 200 KB and CrispPress searches for the highest quality that fits. If nothing fits, it can scale the image down in steps until it does.</dd>
+          </div>
+          <div class="row">
+            <dt>Convert and compress together</dt>
+            <dd>Choose the output format and the compression in the same panel. There is no second pass and no separate converter.</dd>
+          </div>
+          <div class="row">
+            <dt>Check before you export</dt>
+            <dd>Compare the original and the result in a split view, side by side, or the result alone. Export when it looks right.</dd>
+          </div>
+          <div class="row">
+            <dt>Work through a batch</dt>
+            <dd>Drop in many files and apply one set of options to all of them, or adjust each file on its own.</dd>
+          </div>
+          <div class="row">
+            <dt>Handle PDFs both ways</dt>
+            <dd>Turn pages of a PDF into images at 150, 200 or 300 DPI, or combine several images into one PDF.</dd>
+          </div>
+          <div class="row">
+            <dt>Keep files on your computer</dt>
+            <dd>Compression runs locally in the app. Your images and PDFs are never uploaded.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="wrap formats" id="formats" aria-labelledby="formats-title">
+      <h2 id="formats-title">Nine output formats</h2>
+      <p class="section-lede">Every output uses the same quality, resize and target-size controls. What each format does to shrink the file differs, so here is what to expect.</p>
+      <div class="table-wrap">
+        <table>
+          <caption class="sr-only">Output formats and how each one reduces file size</caption>
+          <thead>
+            <tr><th scope="col">Format</th><th scope="col">How it gets smaller</th><th scope="col">Transparency</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">PNG</th><td data-label="How it gets smaller">Optional palette reduction, then lossless recompression</td><td data-label="Transparency">Kept</td></tr>
+            <tr><th scope="row">JPEG</th><td data-label="How it gets smaller">Adjustable quality, progressive encoding, optional full-color chroma. Saved as .jpg or .jpeg</td><td data-label="Transparency">Flattened onto a background color you choose</td></tr>
+            <tr><th scope="row">WebP</th><td data-label="How it gets smaller">Lossy with adjustable quality, or lossless</td><td data-label="Transparency">Kept</td></tr>
+            <tr><th scope="row">AVIF</th><td data-label="How it gets smaller">Lossy, with an effort setting for smaller files</td><td data-label="Transparency">Kept</td></tr>
+            <tr><th scope="row">TIFF</th><td data-label="How it gets smaller">Lossless Deflate compression</td><td data-label="Transparency">Kept</td></tr>
+            <tr><th scope="row">GIF</th><td data-label="How it gets smaller">256-color palette</td><td data-label="Transparency">On or off only</td></tr>
+            <tr><th scope="row">BMP</th><td data-label="How it gets smaller">Not compressed; resize to make it smaller</td><td data-label="Transparency">Flattened onto a background color you choose</td></tr>
+            <tr><th scope="row">ICO</th><td data-label="How it gets smaller">Lossless frame, scaled to fit 256 px</td><td data-label="Transparency">Kept</td></tr>
+            <tr><th scope="row">PDF</th><td data-label="How it gets smaller">Image placed on a page as a JPEG</td><td data-label="Transparency">Flattened onto a background color you choose</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="fine">CrispPress opens PNG, JPEG, WebP, AVIF, TIFF, BMP and SVG. HEIC and PSD files open through macOS, so they work on a Mac only.</p>
+    </section>
+
+    <section class="band dl" id="download" aria-labelledby="download-title">
+      <div class="wrap">
+        <div class="dl-head">
+          <h2 id="download-title">Download</h2>
+          <p id="release-line" class="release-line">Looking up the latest release…</p>
+        </div>
+
+        <ul class="platforms" id="platforms">
+          <li data-key="mac-arm">
+            <div class="plat"><strong>macOS, Apple silicon</strong><span>.dmg disk image</span></div>
+            <div class="grab"><a class="btn primary" href="https://github.com/Aybis/crisppress/releases/latest" rel="noopener">Download</a></div>
+          </li>
+          <li data-key="mac-intel">
+            <div class="plat"><strong>macOS, Intel</strong><span>.dmg disk image</span></div>
+            <div class="grab"><a class="btn primary" href="https://github.com/Aybis/crisppress/releases/latest" rel="noopener">Download</a></div>
+          </li>
+          <li data-key="windows">
+            <div class="plat"><strong>Windows</strong><span>.exe installer</span></div>
+            <div class="grab"><a class="btn primary" href="https://github.com/Aybis/crisppress/releases/latest" rel="noopener">Download</a></div>
+          </li>
+          <li data-key="linux">
+            <div class="plat"><strong>Linux</strong><span>AppImage, .deb or .rpm</span></div>
+            <div class="grab"><a class="btn primary" href="https://github.com/Aybis/crisppress/releases/latest" rel="noopener">Download</a></div>
+          </li>
+        </ul>
+
+        <div class="notes">
+          <h3>Opening an unsigned app</h3>
+          <p>These builds are not code-signed yet, so your system will ask before it runs them. On macOS, right-click CrispPress, choose Open, then confirm. On Windows, when SmartScreen appears, choose More info, then Run anyway.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap site-footer">
+    <p>CrispPress is built with Tauri, Rust and React.</p>
+    <p><a href="https://github.com/Aybis/crisppress" rel="noopener">Source and release notes on GitHub</a></p>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
