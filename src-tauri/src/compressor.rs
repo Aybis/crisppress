@@ -1,0 +1,794 @@
+use std::io::Cursor;
+use std::path::Path;
+use std::process::Command;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use image::imageops::FilterType;
+use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, RgbImage};
+use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder, SamplingFactor};
+use serde::{Deserialize, Serialize};
+
+use crate::pdf_writer::{build_pdf_from_jpegs, PdfJpegPage};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressionOptions {
+    pub format: String,
+    pub preset: String,
+    pub quality: u8,
+    pub target_size_kb: Option<f64>,
+    #[serde(default = "default_true")]
+    pub allow_auto_scale_for_target: bool,
+    #[serde(default = "default_resize_mode")]
+    pub resize_mode: String,
+    #[serde(default = "default_100")]
+    pub scale_percent: u32,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    #[serde(default = "default_true")]
+    pub sharpen_on_resize: bool,
+    #[serde(default = "default_true")]
+    pub png_palette: bool,
+    #[serde(default = "default_256")]
+    pub png_colors: u32,
+    #[serde(default = "default_8")]
+    pub png_effort: u8,
+    #[serde(default = "default_true")]
+    pub use_mozjpeg: bool,
+    #[serde(default = "default_true")]
+    pub progressive: bool,
+    #[serde(default = "default_chroma")]
+    pub chroma_subsampling: String,
+    #[serde(default)]
+    pub webp_lossless: bool,
+    #[serde(default = "default_5")]
+    pub webp_effort: u8,
+    #[serde(default = "default_4")]
+    pub avif_effort: u8,
+    #[serde(default = "default_white")]
+    pub background_color: String,
+    #[serde(default = "default_true")]
+    pub strip_metadata: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_resize_mode() -> String {
+    "original".to_string()
+}
+fn default_100() -> u32 {
+    100
+}
+fn default_256() -> u32 {
+    256
+}
+fn default_8() -> u8 {
+    8
+}
+fn default_5() -> u8 {
+    5
+}
+fn default_4() -> u8 {
+    4
+}
+fn default_chroma() -> String {
+    "4:2:0".to_string()
+}
+fn default_white() -> String {
+    "#FFFFFF".to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressionMeta {
+    pub original_size: usize,
+    pub compressed_size: usize,
+    pub saved_bytes: i64,
+    pub saved_percent: f64,
+    pub original_width: u32,
+    pub original_height: u32,
+    pub width: u32,
+    pub height: u32,
+    pub format: String,
+    pub extension: String,
+    pub mime_type: String,
+    pub resolved_quality: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_scaled_percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_met: Option<bool>,
+    pub duration_ms: u64,
+}
+
+pub struct CompressOutput {
+    pub bytes: Vec<u8>,
+    pub meta: CompressionMeta,
+}
+
+fn format_ext_and_mime(fmt: &str) -> Result<(&'static str, &'static str), String> {
+    match fmt {
+        "png" => Ok(("png", "image/png")),
+        "jpeg" => Ok(("jpeg", "image/jpeg")),
+        "jpg" => Ok(("jpg", "image/jpeg")),
+        "webp" => Ok(("webp", "image/webp")),
+        "avif" => Ok(("avif", "image/avif")),
+        "tiff" => Ok(("tiff", "image/tiff")),
+        "pdf" => Ok(("pdf", "application/pdf")),
+        other => Err(format!("Unsupported output format: {other}")),
+    }
+}
+
+fn parse_hex_rgb(hex: &str) -> [u8; 3] {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        ) {
+            return [r, g, b];
+        }
+    }
+    [255, 255, 255]
+}
+
+fn flatten_to_rgb(img: &DynamicImage, bg: [u8; 3]) -> RgbImage {
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut out = RgbImage::new(w, h);
+    let bg_r = bg[0] as f32;
+    let bg_g = bg[1] as f32;
+    let bg_b = bg[2] as f32;
+
+    for (x, y, px) in rgba.enumerate_pixels() {
+        let a = px[3] as f32 / 255.0;
+        let inv = 1.0 - a;
+        let r = (px[0] as f32 * a + bg_r * inv).round().clamp(0.0, 255.0) as u8;
+        let g = (px[1] as f32 * a + bg_g * inv).round().clamp(0.0, 255.0) as u8;
+        let b = (px[2] as f32 * a + bg_b * inv).round().clamp(0.0, 255.0) as u8;
+        out.put_pixel(x, y, image::Rgb([r, g, b]));
+    }
+    out
+}
+
+fn decode_svg(bytes: &[u8]) -> Result<DynamicImage, String> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(bytes, &opt)
+        .map_err(|e| format!("Failed to parse SVG: {e}"))?;
+    let size = tree.size();
+    let base_w = size.width().max(1.0);
+    let base_h = size.height().max(1.0);
+    // Render crisp high-resolution raster (2x up to 2400px)
+    let scale = (2400.0 / base_w.max(base_h)).min(3.0).max(1.0);
+    let w = (base_w * scale).round().max(1.0) as u32;
+    let h = (base_h * scale).round().max(1.0) as u32;
+
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)
+        .ok_or_else(|| "Failed to allocate SVG raster buffer".to_string())?;
+    let transform = resvg::tiny_skia::Transform::from_scale(scale, scale);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+
+    // Convert premultiplied RGBA from tiny-skia to straight RGBA
+    let mut rgba = pixmap.take();
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            let af = a as f32 / 255.0;
+            px[0] = ((px[0] as f32 / af).round()).clamp(0.0, 255.0) as u8;
+            px[1] = ((px[1] as f32 / af).round()).clamp(0.0, 255.0) as u8;
+            px[2] = ((px[2] as f32 / af).round()).clamp(0.0, 255.0) as u8;
+        }
+    }
+
+    let img_buf = image::RgbaImage::from_raw(w, h, rgba)
+        .ok_or_else(|| "Failed to construct RGBA image from SVG".to_string())?;
+    Ok(DynamicImage::ImageRgba8(img_buf))
+}
+
+#[cfg(target_os = "macos")]
+fn convert_via_sips_to_png(bytes: &[u8], filename: &str) -> Result<Vec<u8>, String> {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("img");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir().join(format!("crisppress-{nanos}"));
+    std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+
+    let in_path = temp_dir.join(format!("input.{ext}"));
+    let out_path = temp_dir.join("output.png");
+
+    let result = (|| {
+        std::fs::write(&in_path, bytes).map_err(|e| e.to_string())?;
+        let status = Command::new("/usr/bin/sips")
+            .args([
+                "-s",
+                "format",
+                "png",
+                in_path.to_str().unwrap_or(""),
+                "--out",
+                out_path.to_str().unwrap_or(""),
+            ])
+            .output()
+            .map_err(|e| format!("Failed to invoke sips: {e}"))?;
+
+        if !status.status.success() {
+            return Err(format!(
+                "sips conversion failed: {}",
+                String::from_utf8_lossy(&status.stderr)
+            ));
+        }
+        std::fs::read(&out_path).map_err(|e| e.to_string())
+    })();
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    result
+}
+
+pub fn decode_any_image(bytes: &[u8], filename: &str) -> Result<DynamicImage, String> {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ext == "svg" {
+        return decode_svg(bytes);
+    }
+
+    let decode_with_orientation = |buf: &[u8]| -> Result<DynamicImage, String> {
+        let reader = ImageReader::new(Cursor::new(buf))
+            .with_guessed_format()
+            .map_err(|e| format!("Format detection failed: {e}"))?;
+        let mut decoder = reader
+            .into_decoder()
+            .map_err(|e| format!("Decoder init failed: {e}"))?;
+        let orientation = decoder.orientation().ok();
+        let mut img = DynamicImage::from_decoder(decoder)
+            .map_err(|e| format!("Image decode failed: {e}"))?;
+        if let Some(orient) = orientation {
+            img.apply_orientation(orient);
+        }
+        Ok(img)
+    };
+
+    match decode_with_orientation(bytes) {
+        Ok(img) => Ok(img),
+        Err(first_err) => {
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(png_bytes) = convert_via_sips_to_png(bytes, filename) {
+                    if let Ok(img) = decode_with_orientation(&png_bytes) {
+                        return Ok(img);
+                    }
+                }
+            }
+            Err(first_err)
+        }
+    }
+}
+
+fn apply_resize(
+    img: &DynamicImage,
+    options: &CompressionOptions,
+    extra_scale_percent: Option<u32>,
+) -> DynamicImage {
+    let (orig_w, orig_h) = img.dimensions();
+    let mut target_w = orig_w;
+    let mut target_h = orig_h;
+    let mut should_resize = false;
+
+    match options.resize_mode.as_str() {
+        "percentage" => {
+            let pct = options.scale_percent.clamp(10, 100);
+            if pct < 100 {
+                target_w = ((orig_w as f64 * pct as f64) / 100.0).round().max(1.0) as u32;
+                target_h = ((orig_h as f64 * pct as f64) / 100.0).round().max(1.0) as u32;
+                should_resize = true;
+            }
+        }
+        "maxDimensions" => {
+            let max_w = options.max_width.unwrap_or(orig_w).clamp(16, 16000);
+            let max_h = options.max_height.unwrap_or(orig_h).clamp(16, 16000);
+            if orig_w > max_w || orig_h > max_h {
+                let ratio = (max_w as f64 / orig_w as f64).min(max_h as f64 / orig_h as f64);
+                target_w = (orig_w as f64 * ratio).round().max(1.0) as u32;
+                target_h = (orig_h as f64 * ratio).round().max(1.0) as u32;
+                should_resize = true;
+            }
+        }
+        _ => {}
+    }
+
+    if let Some(pct) = extra_scale_percent {
+        if pct < 100 {
+            let pct = pct.clamp(10, 100);
+            target_w = ((target_w as f64 * pct as f64) / 100.0).round().max(16.0) as u32;
+            target_h = ((target_h as f64 * pct as f64) / 100.0).round().max(16.0) as u32;
+            should_resize = true;
+        }
+    }
+
+    if !should_resize || (target_w >= orig_w && target_h >= orig_h) {
+        return img.clone();
+    }
+
+    let resized = img.resize_exact(target_w, target_h, FilterType::Lanczos3);
+    if options.sharpen_on_resize {
+        resized.unsharpen(0.55, 2)
+    } else {
+        resized
+    }
+}
+
+pub fn encode_jpeg_rgb(
+    rgb: &RgbImage,
+    quality: u8,
+    progressive: bool,
+    chroma_444: bool,
+    optimize_huffman: bool,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut encoder = JpegEncoder::new(&mut out, quality.clamp(1, 100));
+    encoder.set_progressive(progressive);
+    encoder.set_optimized_huffman_tables(optimize_huffman);
+    encoder.set_sampling_factor(if chroma_444 {
+        SamplingFactor::F_1_1
+    } else {
+        SamplingFactor::F_2_2
+    });
+    encoder
+        .encode(
+            rgb.as_raw(),
+            rgb.width() as u16,
+            rgb.height() as u16,
+            JpegColorType::Rgb,
+        )
+        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    Ok(out)
+}
+
+fn encode_png_smart(
+    img: &DynamicImage,
+    quality: u8,
+    use_palette: bool,
+    max_colors: u32,
+    effort: u8,
+    strip_metadata: bool,
+) -> Result<Vec<u8>, String> {
+    let raw_png = if use_palette {
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        let pixels: Vec<imagequant::RGBA> = rgba
+            .as_raw()
+            .chunks_exact(4)
+            .map(|c| imagequant::RGBA::new(c[0], c[1], c[2], c[3]))
+            .collect();
+
+        let mut liq = imagequant::new();
+        let max_q = quality.clamp(15, 100);
+        let min_q = max_q.saturating_sub(35);
+        liq.set_quality(min_q, max_q)
+            .map_err(|e| format!("imagequant quality error: {e}"))?;
+        liq.set_max_colors(max_colors.clamp(16, 256))
+            .map_err(|e| format!("imagequant colors error: {e}"))?;
+        let speed = (11 - effort.clamp(1, 10) as i32).clamp(1, 10);
+        liq.set_speed(speed)
+            .map_err(|e| format!("imagequant speed error: {e}"))?;
+
+        let mut iq_img = liq
+            .new_image(pixels, w as usize, h as usize, 0.0)
+            .map_err(|e| format!("imagequant image error: {e}"))?;
+        let mut res = liq
+            .quantize(&mut iq_img)
+            .map_err(|e| format!("imagequant quantize error: {e}"))?;
+        res.set_dithering_level(0.65)
+            .map_err(|e| format!("imagequant dither error: {e}"))?;
+        let (palette, indices) = res
+            .remapped(&mut iq_img)
+            .map_err(|e| format!("imagequant remap error: {e}"))?;
+
+        let mut buf = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut buf, w, h);
+            encoder.set_color(png::ColorType::Indexed);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Best);
+
+            let mut plte = Vec::with_capacity(palette.len() * 3);
+            let mut trns = Vec::with_capacity(palette.len());
+            let mut has_alpha = false;
+            for p in &palette {
+                plte.push(p.r);
+                plte.push(p.g);
+                plte.push(p.b);
+                trns.push(p.a);
+                if p.a < 255 {
+                    has_alpha = true;
+                }
+            }
+            encoder.set_palette(plte);
+            if has_alpha {
+                encoder.set_trns(trns);
+            }
+            let mut writer = encoder
+                .write_header()
+                .map_err(|e| format!("PNG header error: {e}"))?;
+            writer
+                .write_image_data(&indices)
+                .map_err(|e| format!("PNG data error: {e}"))?;
+        }
+        buf
+    } else {
+        let mut buf = Vec::new();
+        img.write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .map_err(|e| format!("PNG encode failed: {e}"))?;
+        buf
+    };
+
+    // Run oxipng for optimal deflate compression
+    let preset = match effort {
+        0..=3 => 1,
+        4..=6 => 2,
+        7..=8 => 3,
+        _ => 4,
+    };
+    let mut oxi_opts = oxipng::Options::from_preset(preset);
+    if strip_metadata {
+        oxi_opts.strip = oxipng::StripChunks::Safe;
+    }
+    if use_palette {
+        oxi_opts.optimize_alpha = false;
+    }
+
+    match oxipng::optimize_from_memory(&raw_png, &oxi_opts) {
+        Ok(opt) if opt.len() < raw_png.len() => Ok(opt),
+        _ => Ok(raw_png),
+    }
+}
+
+fn encode_single(
+    base_img: &DynamicImage,
+    options: &CompressionOptions,
+    quality_override: Option<u8>,
+    extra_scale_percent: Option<u32>,
+    png_colors_override: Option<u32>,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let quality = quality_override.unwrap_or(options.quality).clamp(1, 100);
+    let working = apply_resize(base_img, options, extra_scale_percent);
+    let (w, h) = working.dimensions();
+    let bg = parse_hex_rgb(&options.background_color);
+
+    match options.format.as_str() {
+        "jpeg" | "jpg" => {
+            let rgb = flatten_to_rgb(&working, bg);
+            let bytes = encode_jpeg_rgb(
+                &rgb,
+                quality,
+                options.progressive,
+                options.chroma_subsampling == "4:4:4",
+                options.use_mozjpeg,
+            )?;
+            Ok((bytes, w, h))
+        }
+        "png" => {
+            let colors = png_colors_override.unwrap_or(options.png_colors);
+            let bytes = encode_png_smart(
+                &working,
+                quality,
+                options.png_palette,
+                colors,
+                options.png_effort,
+                options.strip_metadata,
+            )?;
+            Ok((bytes, w, h))
+        }
+        "webp" => {
+            let encoder = webp::Encoder::from_image(&working)
+                .map_err(|e| format!("WebP encoder init failed: {e}"))?;
+            let mut config = webp::WebPConfig::new()
+                .map_err(|_| "WebP config init failed".to_string())?;
+            config.quality = quality as f32;
+            config.method = options.webp_effort.clamp(0, 6) as i32;
+            config.lossless = if options.webp_lossless { 1 } else { 0 };
+            let mem = encoder
+                .encode_advanced(&config)
+                .map_err(|e| format!("WebP encode failed: {e:?}"))?;
+            Ok((mem.to_vec(), w, h))
+        }
+        "avif" => {
+            let rgba = working.to_rgba8();
+            let pixels: Vec<rgb::RGBA8> = rgba
+                .as_raw()
+                .chunks_exact(4)
+                .map(|c| rgb::RGBA8::new(c[0], c[1], c[2], c[3]))
+                .collect();
+            let img_ref = ravif::Img::new(&pixels[..], w as usize, h as usize);
+            // Map effort 2..=6 -> speed 8..=4 (higher speed = faster, lower = smaller)
+            let speed = (10u8.saturating_sub(options.avif_effort.clamp(2, 6))).clamp(4, 8);
+            let encoded = ravif::Encoder::new()
+                .with_quality(quality as f32)
+                .with_alpha_quality(quality as f32)
+                .with_speed(speed)
+                .encode_rgba(img_ref)
+                .map_err(|e| format!("AVIF encode failed: {e}"))?;
+            Ok((encoded.avif_file, w, h))
+        }
+        "tiff" => {
+            let mut out = Vec::new();
+            working
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Tiff)
+                .map_err(|e| format!("TIFF encode failed: {e}"))?;
+            Ok((out, w, h))
+        }
+        "pdf" => {
+            let rgb = flatten_to_rgb(&working, bg);
+            let jpeg_bytes = encode_jpeg_rgb(
+                &rgb,
+                quality,
+                false,
+                options.chroma_subsampling == "4:4:4",
+                true,
+            )?;
+            let pdf = build_pdf_from_jpegs(&[PdfJpegPage {
+                jpeg_bytes,
+                width: w,
+                height: h,
+            }])?;
+            Ok((pdf, w, h))
+        }
+        other => Err(format!("Unsupported output format: {other}")),
+    }
+}
+
+pub fn compress_image_bytes(
+    raw_bytes: &[u8],
+    filename: &str,
+    options: &CompressionOptions,
+    original_size_override: Option<usize>,
+) -> Result<CompressOutput, String> {
+    let start = Instant::now();
+    let original_size = original_size_override
+        .filter(|&s| s > 0)
+        .unwrap_or(raw_bytes.len());
+
+    let (ext, mime) = format_ext_and_mime(&options.format)?;
+    let base_img = decode_any_image(raw_bytes, filename)?;
+    let (orig_w, orig_h) = base_img.dimensions();
+
+    let mut final_bytes: Vec<u8> = Vec::new();
+    let mut final_w = orig_w;
+    let mut final_h = orig_h;
+    let mut resolved_quality = options.quality.clamp(1, 100);
+    let mut auto_scaled_percent: Option<u32> = None;
+    let mut target_met: Option<bool> = None;
+
+    if options.preset == "target" && options.target_size_kb.unwrap_or(0.0) > 0.0 {
+        let target_bytes = ((options.target_size_kb.unwrap_or(250.0) * 1024.0).round() as usize)
+            .max(4 * 1024);
+
+        let mut eff = options.clone();
+        if eff.format == "png" {
+            eff.png_palette = true;
+            eff.png_effort = eff.png_effort.min(7); // keep binary search snappy
+        }
+        if eff.format == "webp" {
+            eff.webp_lossless = false;
+        }
+
+        let search_at_scale = |scale_pct: Option<u32>| -> Result<
+            (
+                Option<(Vec<u8>, u32, u32, u8)>,
+                Option<(Vec<u8>, u32, u32, u8)>,
+            ),
+            String,
+        > {
+            let mut low: i32 = 12;
+            let mut high: i32 = 96;
+            let mut best: Option<(Vec<u8>, u32, u32, u8)> = None;
+            let mut smallest: Option<(Vec<u8>, u32, u32, u8)> = None;
+
+            for _ in 0..7 {
+                if low > high {
+                    break;
+                }
+                let mid = ((low + high) / 2) as u8;
+                let png_cols = if eff.format == "png" {
+                    Some(if mid < 45 {
+                        64
+                    } else if mid < 70 {
+                        128
+                    } else {
+                        256
+                    })
+                } else {
+                    None
+                };
+
+                let (buf, w, h) = encode_single(&base_img, &eff, Some(mid), scale_pct, png_cols)?;
+                let len = buf.len();
+
+                let is_smaller = smallest
+                    .as_ref()
+                    .map(|(s, _, _, _)| len < s.len())
+                    .unwrap_or(true);
+                if is_smaller {
+                    smallest = Some((buf.clone(), w, h, mid));
+                }
+
+                if len <= target_bytes {
+                    best = Some((buf, w, h, mid));
+                    low = mid as i32 + 1;
+                } else {
+                    high = mid as i32 - 1;
+                }
+            }
+            Ok((best, smallest))
+        };
+
+        let (best_full, smallest_full) = search_at_scale(None)?;
+        if let Some((buf, w, h, q)) = best_full {
+            final_bytes = buf;
+            final_w = w;
+            final_h = h;
+            resolved_quality = q;
+            target_met = Some(true);
+        } else if options.allow_auto_scale_for_target {
+            let mut found = false;
+            let mut last_smallest = smallest_full;
+            for pct in [85u32, 72, 60, 48, 36, 25] {
+                let (best_s, small_s) = search_at_scale(Some(pct))?;
+                if small_s.is_some() {
+                    last_smallest = small_s;
+                }
+                if let Some((buf, w, h, q)) = best_s {
+                    final_bytes = buf;
+                    final_w = w;
+                    final_h = h;
+                    resolved_quality = q;
+                    auto_scaled_percent = Some(pct);
+                    target_met = Some(true);
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                if let Some((buf, w, h, q)) = last_smallest {
+                    let met = buf.len() <= target_bytes;
+                    final_bytes = buf;
+                    final_w = w;
+                    final_h = h;
+                    resolved_quality = q;
+                    auto_scaled_percent = Some(25);
+                    target_met = Some(met);
+                }
+            }
+        } else if let Some((buf, w, h, q)) = smallest_full {
+            let met = buf.len() <= target_bytes;
+            final_bytes = buf;
+            final_w = w;
+            final_h = h;
+            resolved_quality = q;
+            target_met = Some(met);
+        }
+    } else {
+        let (buf, w, h) = encode_single(&base_img, options, None, None, None)?;
+        final_bytes = buf;
+        final_w = w;
+        final_h = h;
+    }
+
+    let compressed_size = final_bytes.len();
+    let saved_bytes = original_size as i64 - compressed_size as i64;
+    let saved_percent = if original_size > 0 {
+        ((saved_bytes as f64 / original_size as f64) * 1000.0).round() / 10.0
+    } else {
+        0.0
+    };
+
+    Ok(CompressOutput {
+        bytes: final_bytes,
+        meta: CompressionMeta {
+            original_size,
+            compressed_size,
+            saved_bytes,
+            saved_percent,
+            original_width: orig_w,
+            original_height: orig_h,
+            width: final_w,
+            height: final_h,
+            format: options.format.clone(),
+            extension: ext.to_string(),
+            mime_type: mime.to_string(),
+            resolved_quality,
+            auto_scaled_percent,
+            target_met,
+            duration_ms: start.elapsed().as_millis() as u64,
+        },
+    })
+}
+
+pub fn build_combined_pdf(raw_images: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    let mut pages = Vec::with_capacity(raw_images.len());
+    for (idx, bytes) in raw_images.iter().enumerate() {
+        let img = decode_any_image(bytes, &format!("page-{idx}.png"))?;
+        let (w, h) = img.dimensions();
+        let rgb = flatten_to_rgb(&img, [255, 255, 255]);
+        let jpeg_bytes = encode_jpeg_rgb(&rgb, 88, false, false, true)?;
+        pages.push(PdfJpegPage {
+            jpeg_bytes,
+            width: w,
+            height: h,
+        });
+    }
+    build_pdf_from_jpegs(&pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_png_bytes() -> Vec<u8> {
+        let mut img = image::RgbaImage::new(640, 400);
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let r = ((x * 255) / 640) as u8;
+            let g = ((y * 255) / 400) as u8;
+            let b = (((x + y) * 127) / 1040) as u8;
+            *px = image::Rgba([r, g, b, 255]);
+        }
+        let mut buf = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut buf), ImageFormat::Png)
+            .unwrap();
+        buf
+    }
+
+    fn base_opts(format: &str) -> CompressionOptions {
+        CompressionOptions {
+            format: format.to_string(),
+            preset: "balanced".to_string(),
+            quality: 82,
+            target_size_kb: Some(25.0),
+            allow_auto_scale_for_target: true,
+            resize_mode: "original".to_string(),
+            scale_percent: 100,
+            max_width: None,
+            max_height: None,
+            sharpen_on_resize: true,
+            png_palette: true,
+            png_colors: 256,
+            png_effort: 6,
+            use_mozjpeg: true,
+            progressive: true,
+            chroma_subsampling: "4:2:0".to_string(),
+            webp_lossless: false,
+            webp_effort: 4,
+            avif_effort: 4,
+            background_color: "#FFFFFF".to_string(),
+            strip_metadata: true,
+        }
+    }
+
+    #[test]
+    fn test_all_formats_and_target_size() {
+        let raw = sample_png_bytes();
+        for fmt in ["png", "jpeg", "jpg", "webp", "avif", "tiff", "pdf"] {
+            let out = compress_image_bytes(&raw, "sample.png", &base_opts(fmt), None)
+                .unwrap_or_else(|e| panic!("Format {fmt} failed: {e}"));
+            assert!(!out.bytes.is_empty(), "{fmt} produced empty output");
+            assert_eq!(out.meta.width, 640);
+            assert_eq!(out.meta.height, 400);
+        }
+
+        let mut target_opts = base_opts("jpeg");
+        target_opts.preset = "target".to_string();
+        target_opts.target_size_kb = Some(15.0);
+        let out = compress_image_bytes(&raw, "sample.png", &target_opts, None).unwrap();
+        assert!(out.bytes.len() <= 15 * 1024, "Expected <= 15KB, got {}", out.bytes.len());
+        assert_eq!(out.meta.target_met, Some(true));
+    }
+}
