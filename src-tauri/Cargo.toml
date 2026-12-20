@@ -27,6 +27,7 @@ webp = "0.3"
 ravif = { version = "0.11", default-features = false, features = ["threading"] }
 rgb = "0.8"
 resvg = "0.45"
+tiff = "0.11"
 
 [profile.release]
 opt-level = 3

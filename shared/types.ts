@@ -1,4 +1,14 @@
-export type OutputFormat = 'png' | 'jpeg' | 'jpg' | 'webp' | 'avif' | 'tiff' | 'pdf';
+export type OutputFormat =
+  | 'png'
+  | 'jpeg'
+  | 'jpg'
+  | 'webp'
+  | 'avif'
+  | 'tiff'
+  | 'bmp'
+  | 'gif'
+  | 'ico'
+  | 'pdf';
 
 export type CompressionPreset = 'balanced' | 'tiny' | 'crisp' | 'target';
 
@@ -119,7 +129,28 @@ export const FORMAT_INFO: Record<
     label: 'TIFF',
     ext: 'tiff',
     mime: 'image/tiff',
-    desc: 'Print & archival imaging',
+    desc: 'Print & archival, lossless Deflate',
+    supportsAlpha: true,
+  },
+  bmp: {
+    label: 'BMP',
+    ext: 'bmp',
+    mime: 'image/bmp',
+    desc: 'Uncompressed bitmap; shrink via resize',
+    supportsAlpha: false,
+  },
+  gif: {
+    label: 'GIF',
+    ext: 'gif',
+    mime: 'image/gif',
+    desc: '256-color palette, widely compatible',
+    supportsAlpha: true,
+  },
+  ico: {
+    label: 'ICO',
+    ext: 'ico',
+    mime: 'image/x-icon',
+    desc: 'Icon file, auto-fit to 256px, lossless',
     supportsAlpha: true,
   },
   pdf: {

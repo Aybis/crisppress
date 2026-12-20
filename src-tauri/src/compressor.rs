@@ -3,8 +3,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use image::codecs::gif::GifEncoder;
+use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::imageops::FilterType;
-use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, RgbImage};
+use image::{
+    DynamicImage, ExtendedColorType, Frame, GenericImageView, ImageDecoder, ImageFormat,
+    ImageReader, RgbImage,
+};
 use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder, SamplingFactor};
 use serde::{Deserialize, Serialize};
 
@@ -114,6 +119,9 @@ fn format_ext_and_mime(fmt: &str) -> Result<(&'static str, &'static str), String
         "webp" => Ok(("webp", "image/webp")),
         "avif" => Ok(("avif", "image/avif")),
         "tiff" => Ok(("tiff", "image/tiff")),
+        "bmp" => Ok(("bmp", "image/bmp")),
+        "gif" => Ok(("gif", "image/gif")),
+        "ico" => Ok(("ico", "image/x-icon")),
         "pdf" => Ok(("pdf", "application/pdf")),
         other => Err(format!("Unsupported output format: {other}")),
     }
@@ -451,6 +459,107 @@ fn encode_png_smart(
     }
 }
 
+fn has_transparency(img: &DynamicImage) -> bool {
+    img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p[3] < 255)
+}
+
+/// TIFF with lossless Adobe-Deflate compression (the `image` crate writes TIFF uncompressed).
+fn encode_tiff_deflate(img: &DynamicImage) -> Result<Vec<u8>, String> {
+    use tiff::encoder::{colortype, Compression, DeflateLevel, TiffEncoder as RawTiffEncoder};
+    use tiff::tags::Predictor;
+
+    let (w, h) = img.dimensions();
+    let mut out = Cursor::new(Vec::new());
+    {
+        let mut enc = RawTiffEncoder::new(&mut out)
+            .map_err(|e| format!("TIFF encoder init failed: {e}"))?
+            .with_compression(Compression::Deflate(DeflateLevel::Best))
+            .with_predictor(Predictor::Horizontal);
+        if has_transparency(img) {
+            let rgba = img.to_rgba8();
+            enc.write_image::<colortype::RGBA8>(w, h, rgba.as_raw())
+                .map_err(|e| format!("TIFF encode failed: {e}"))?;
+        } else {
+            let rgb = img.to_rgb8();
+            enc.write_image::<colortype::RGB8>(w, h, rgb.as_raw())
+                .map_err(|e| format!("TIFF encode failed: {e}"))?;
+        }
+    }
+    Ok(out.into_inner())
+}
+
+/// GIF via the image crate's NeuQuant quantizer. `quality` 1..=100 maps to speed 30..=1
+/// (lower speed = better palette). GIF is capped at 256 colors by the format.
+fn encode_gif(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
+    let speed = (31 - (quality.clamp(1, 100) as i32 * 30) / 100).clamp(1, 30);
+    let mut out = Vec::new();
+    {
+        let mut enc = GifEncoder::new_with_speed(&mut out, speed);
+        enc.encode_frame(Frame::new(img.to_rgba8()))
+            .map_err(|e| format!("GIF encode failed: {e}"))?;
+    }
+    Ok(out)
+}
+
+/// Lossless RGBA PNG: ICO readers require 8-bit RGBA inside the container, so palette
+/// quantization and oxipng's color-type reductions are switched off here.
+fn encode_png_rgba_locked(
+    img: &DynamicImage,
+    effort: u8,
+    strip_metadata: bool,
+) -> Result<Vec<u8>, String> {
+    let mut raw = Vec::new();
+    DynamicImage::ImageRgba8(img.to_rgba8())
+        .write_to(&mut Cursor::new(&mut raw), ImageFormat::Png)
+        .map_err(|e| format!("PNG encode failed: {e}"))?;
+
+    let preset = match effort {
+        0..=3 => 1,
+        4..=6 => 2,
+        7..=8 => 3,
+        _ => 4,
+    };
+    let mut opts = oxipng::Options::from_preset(preset);
+    opts.bit_depth_reduction = false;
+    opts.color_type_reduction = false;
+    opts.palette_reduction = false;
+    opts.grayscale_reduction = false;
+    if strip_metadata {
+        opts.strip = oxipng::StripChunks::Safe;
+    }
+    match oxipng::optimize_from_memory(&raw, &opts) {
+        Ok(opt) if opt.len() < raw.len() => Ok(opt),
+        _ => Ok(raw),
+    }
+}
+
+/// Single-image ICO holding a lossless PNG frame. ICO frames max out at 256x256, so
+/// larger images are scaled down to fit (aspect ratio preserved).
+fn encode_ico(
+    img: &DynamicImage,
+    effort: u8,
+    strip_metadata: bool,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let (w, h) = img.dimensions();
+    let fitted = if w > 256 || h > 256 {
+        let ratio = 256.0 / w.max(h) as f64;
+        let nw = ((w as f64 * ratio).round() as u32).clamp(1, 256);
+        let nh = ((h as f64 * ratio).round() as u32).clamp(1, 256);
+        img.resize_exact(nw, nh, FilterType::Lanczos3)
+    } else {
+        img.clone()
+    };
+    let (fw, fh) = fitted.dimensions();
+    let png = encode_png_rgba_locked(&fitted, effort, strip_metadata)?;
+    let frame = IcoFrame::with_encoded(png, fw, fh, ExtendedColorType::Rgba8)
+        .map_err(|e| format!("ICO frame failed: {e}"))?;
+    let mut out = Vec::new();
+    IcoEncoder::new(&mut out)
+        .encode_images(&[frame])
+        .map_err(|e| format!("ICO encode failed: {e}"))?;
+    Ok((out, fw, fh))
+}
+
 fn encode_single(
     base_img: &DynamicImage,
     options: &CompressionOptions,
@@ -518,13 +627,18 @@ fn encode_single(
                 .map_err(|e| format!("AVIF encode failed: {e}"))?;
             Ok((encoded.avif_file, w, h))
         }
-        "tiff" => {
+        "tiff" => Ok((encode_tiff_deflate(&working)?, w, h)),
+        "bmp" => {
+            // BMP is uncompressed by design; alpha support is patchy, so flatten to 24-bit.
+            let rgb = flatten_to_rgb(&working, bg);
             let mut out = Vec::new();
-            working
-                .write_to(&mut Cursor::new(&mut out), ImageFormat::Tiff)
-                .map_err(|e| format!("TIFF encode failed: {e}"))?;
+            DynamicImage::ImageRgb8(rgb)
+                .write_to(&mut Cursor::new(&mut out), ImageFormat::Bmp)
+                .map_err(|e| format!("BMP encode failed: {e}"))?;
             Ok((out, w, h))
         }
+        "gif" => Ok((encode_gif(&working, quality)?, w, h)),
+        "ico" => encode_ico(&working, options.png_effort, options.strip_metadata),
         "pdf" => {
             let rgb = flatten_to_rgb(&working, bg);
             let jpeg_bytes = encode_jpeg_rgb(
@@ -776,14 +890,52 @@ mod tests {
     #[test]
     fn test_all_formats_and_target_size() {
         let raw = sample_png_bytes();
-        for fmt in ["png", "jpeg", "jpg", "webp", "avif", "tiff", "pdf"] {
+        for fmt in ["png", "jpeg", "jpg", "webp", "avif", "tiff", "bmp", "gif", "ico", "pdf"] {
             let out = compress_image_bytes(&raw, "sample.png", &base_opts(fmt), None)
                 .unwrap_or_else(|e| panic!("Format {fmt} failed: {e}"));
             assert!(!out.bytes.is_empty(), "{fmt} produced empty output");
-            assert_eq!(out.meta.width, 640);
-            assert_eq!(out.meta.height, 400);
+            if fmt == "ico" {
+                // ICO frames are capped at 256px; 640x400 scales to 256x160.
+                assert_eq!((out.meta.width, out.meta.height), (256, 160));
+            } else {
+                assert_eq!(out.meta.width, 640, "{fmt} width");
+                assert_eq!(out.meta.height, 400, "{fmt} height");
+            }
+            assert_eq!(out.meta.extension, fmt);
         }
+    }
 
+    #[test]
+    fn test_new_formats_roundtrip_decode() {
+        let raw = sample_png_bytes();
+        for fmt in ["tiff", "bmp", "gif", "ico"] {
+            let out = compress_image_bytes(&raw, "sample.png", &base_opts(fmt), None).unwrap();
+            let decoded = image::load_from_memory(&out.bytes)
+                .unwrap_or_else(|e| panic!("{fmt} output is not a valid image: {e}"));
+            assert_eq!(
+                decoded.dimensions(),
+                (out.meta.width, out.meta.height),
+                "{fmt} decoded size mismatch"
+            );
+        }
+    }
+
+    #[test]
+    fn test_tiff_is_actually_compressed() {
+        let raw = sample_png_bytes();
+        let out = compress_image_bytes(&raw, "sample.png", &base_opts("tiff"), None).unwrap();
+        let uncompressed = 640 * 400 * 3;
+        assert!(
+            out.bytes.len() < uncompressed / 2,
+            "TIFF not compressed: {} bytes vs {} raw",
+            out.bytes.len(),
+            uncompressed
+        );
+    }
+
+    #[test]
+    fn test_target_size_mode() {
+        let raw = sample_png_bytes();
         let mut target_opts = base_opts("jpeg");
         target_opts.preset = "target".to_string();
         target_opts.target_size_kb = Some(15.0);

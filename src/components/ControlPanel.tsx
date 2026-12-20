@@ -25,6 +25,7 @@ import {
 } from '../../shared/types';
 import type { QueueItem } from '../types';
 import { formatBytes } from '../utils/format';
+import { isTauriRuntime } from '../utils/tauri';
 
 interface ControlPanelProps {
   item: QueueItem;
@@ -40,7 +41,19 @@ interface ControlPanelProps {
   exportingBatch: boolean;
 }
 
-const FORMATS: OutputFormat[] = ['png', 'jpeg', 'jpg', 'webp', 'avif', 'tiff', 'pdf'];
+const WEB_FORMATS: OutputFormat[] = ['png', 'jpeg', 'jpg', 'webp', 'avif', 'tiff', 'pdf'];
+const DESKTOP_FORMATS: OutputFormat[] = [
+  'png',
+  'jpeg',
+  'jpg',
+  'webp',
+  'avif',
+  'tiff',
+  'bmp',
+  'gif',
+  'ico',
+  'pdf',
+];
 
 const PRESETS: Array<{
   id: CompressionPreset;
@@ -126,7 +139,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             <span className="text-[11px] text-zinc-500">{fmtInfo.desc}</span>
           </div>
           <div className="grid grid-cols-4 gap-1.5">
-            {FORMATS.map((fmt) => {
+            {(isTauriRuntime() ? DESKTOP_FORMATS : WEB_FORMATS).map((fmt) => {
               const active = opts.format === fmt;
               return (
                 <button
