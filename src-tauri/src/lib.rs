@@ -1,5 +1,6 @@
 mod compressor;
 mod pdf_writer;
+mod photo;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;

@@ -4,6 +4,8 @@ pub struct PdfJpegPage {
     pub jpeg_bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// Print resolution; when set the page is the exact physical size.
+    pub dpi: Option<u32>,
 }
 
 pub fn build_pdf_from_jpegs(pages: &[PdfJpegPage]) -> Result<Vec<u8>, String> {
@@ -53,8 +55,10 @@ pub fn build_pdf_from_jpegs(pages: &[PdfJpegPage]) -> Result<Vec<u8>, String> {
         let img_h = page.height.max(1) as f64;
         let max_pt = 842.0_f64;
         let scale = (max_pt / img_w.max(img_h)).min(1.0);
-        let page_w = (img_w * scale).max(72.0);
-        let page_h = (img_h * scale).max(72.0);
+        let (page_w, page_h) = match page.dpi {
+            Some(dpi) => (img_w * 72.0 / dpi as f64, img_h * 72.0 / dpi as f64),
+            None => ((img_w * scale).max(72.0), (img_h * scale).max(72.0)),
+        };
 
         // Page object
         offsets[page_id] = out.len();

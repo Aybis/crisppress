@@ -12,7 +12,7 @@ export type OutputFormat =
 
 export type CompressionPreset = 'balanced' | 'tiny' | 'crisp' | 'target';
 
-export type ResizeMode = 'original' | 'percentage' | 'maxDimensions';
+export type ResizeMode = 'original' | 'percentage' | 'maxDimensions' | 'photo';
 
 export type ChromaSubsampling = '4:2:0' | '4:4:4';
 
@@ -29,6 +29,14 @@ export interface CompressionOptions {
   maxWidth?: number;
   maxHeight?: number;
   sharpenOnResize: boolean;
+  // Pas foto mode: exact print size plus the crop frame
+  photoWidth: number;
+  photoHeight: number;
+  photoUnit: 'cm' | 'px';
+  dpi: number;
+  cropZoom: number; // 1 - 8
+  cropX: number; // frame centre, 0 - 1
+  cropY: number;
   // Format-specific options
   pngPalette: boolean; // TinyPNG-style palette quantization
   pngColors: number; // 16 - 256
@@ -73,6 +81,13 @@ export const DEFAULT_OPTIONS: CompressionOptions = {
   maxWidth: 2560,
   maxHeight: 2560,
   sharpenOnResize: true,
+  photoWidth: 3,
+  photoHeight: 4,
+  photoUnit: 'cm',
+  dpi: 300,
+  cropZoom: 1,
+  cropX: 0.5,
+  cropY: 0.5,
   pngPalette: true,
   pngColors: 256,
   pngEffort: 8,

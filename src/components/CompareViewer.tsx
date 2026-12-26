@@ -13,20 +13,27 @@ import {
 } from 'lucide-react';
 import type { QueueItem } from '../types';
 import { formatBytes } from '../utils/format';
+import type { CompressionOptions } from '../../shared/types';
+import { CropEditor } from './CropEditor';
 
 interface CompareViewerProps {
   item: QueueItem;
+  onChangeOptions: (patch: Partial<CompressionOptions>) => void;
 }
 
 type ViewMode = 'split' | 'side' | 'output';
 type ZoomMode = 'fit' | '50' | '100' | '200';
 type BackdropMode = 'checker' | 'light' | 'dark';
 
-export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
+export const CompareViewer: React.FC<CompareViewerProps> = ({ item, onChangeOptions }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [zoom, setZoom] = useState<ZoomMode>('fit');
   const [backdrop, setBackdrop] = useState<BackdropMode>('checker');
   const [splitPct, setSplitPct] = useState(50);
+  const [showResult, setShowResult] = useState(false);
+  // A cropped output no longer lines up with the original, so pas foto mode
+  // swaps the comparison views for the crop frame and the finished photo.
+  const isPhoto = item.options.resizeMode === 'photo';
 
   const stageRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
@@ -127,8 +134,25 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
 
         {/* Right: View controls */}
         <div className="flex items-center gap-2">
+          {isPhoto && (
+            <div className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70">
+              {[false, true].map((result) => (
+                <button
+                  key={String(result)}
+                  type="button"
+                  onClick={() => setShowResult(result)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                    showResult === result ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-600'
+                  }`}
+                >
+                  {result ? 'Hasil' : 'Atur Crop'}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* View mode */}
-          <div className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70">
+          <div hidden={isPhoto} className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70">
             <button
               type="button"
               onClick={() => setViewMode('split')}
@@ -232,6 +256,15 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
             <h3 className="text-sm font-semibold text-zinc-900">Compression failed</h3>
             <p className="mt-1 text-xs text-zinc-600">{item.error || 'Unknown error occurred.'}</p>
           </div>
+        ) : isPhoto && !showResult ? (
+          <CropEditor key={item.id} item={item} onChange={onChangeOptions} />
+        ) : isPhoto && outputSrc ? (
+          <img
+            src={outputSrc}
+            alt="Hasil pas foto"
+            className="max-w-full max-h-full object-contain shadow-lg"
+            style={zoom === 'fit' ? undefined : imgZoomStyle}
+          />
         ) : meta && meta.format === 'tiff' && !canRenderOutput ? (
           <div className="max-w-lg w-full rounded-2xl bg-white border border-zinc-200 p-6 shadow-sm text-center">
             <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-3">
@@ -370,7 +403,7 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
       </div>
 
       {/* Subtle footer tip */}
-      {viewMode === 'split' && canRenderOutput && item.status !== 'error' && (
+      {!isPhoto && viewMode === 'split' && canRenderOutput && item.status !== 'error' && (
         <div className="px-4 py-1.5 bg-white/80 border-t border-zinc-200/70 text-[11px] text-zinc-500 flex items-center justify-between gap-3">
           <span className="truncate">Drag across image to compare original vs compressed</span>
           <span className="font-mono-num whitespace-nowrap shrink-0">
