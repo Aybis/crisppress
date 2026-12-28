@@ -1,4 +1,5 @@
 mod compressor;
+mod donut;
 mod pdf_writer;
 mod photo;
 
