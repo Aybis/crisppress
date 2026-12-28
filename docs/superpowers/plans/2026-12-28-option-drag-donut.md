@@ -6,7 +6,7 @@
 
 **Architecture:** A Rust thread polls mouse, modifier and drag-pasteboard state and shows a second transparent window at the cursor. That window is a small React page that receives the native file drop, builds options from `DEFAULT_OPTIONS`, and calls one Tauri command per file. Task 1 is a spike that proves the macOS behaviour; nothing else starts until it passes.
 
-**Tech Stack:** Tauri 2.13, Rust (`objc2` 0.6, `objc2-app-kit` 0.3, `objc2-foundation` 0.3), React 19, `node:test` via `tsx`.
+**Tech Stack:** Tauri 2.13, Rust (`objc2` 0.6, `objc2-app-kit` 0.3, `objc2-foundation` 0.3, `tauri-nspanel` 2.1), React 19, `node:test` via `tsx`.
 
 **Spec:** `docs/superpowers/specs/2026-12-28-option-drag-donut-design.md`
 
@@ -148,7 +148,7 @@ fn origin_is_centred_then_kept_on_screen() {
 ```
 
 - [ ] **Step 2:** `cargo test --lib --manifest-path src-tauri/Cargo.toml donut` fails.
-- [ ] **Step 3: Implement** both pure functions, then the polling and window from the spike's findings. On `Signal::Start`, show only if `ENABLED` and the drag pasteboard yields at least one file path (this is what excludes text and window drags). `Signal::End` only emits the event; the page decides when to hide. Convert cursor and monitor coordinates to the same unit using that monitor's scale factor.
+- [ ] **Step 3: Implement** both pure functions, then the polling and window from the spike's findings (see `docs/superpowers/specs/2026-12-28-option-drag-donut-spike.md`: the window is a `tauri-nspanel` 2.1 panel). On `Signal::Start`, show only if `ENABLED` and the drag pasteboard yields at least one file path (this is what excludes text and window drags). `Signal::End` only emits the event; the page decides when to hide. Convert cursor and monitor coordinates to the same unit using that monitor's scale factor.
 - [ ] **Step 4:** Tests pass (4 new).
 - [ ] **Step 5: Commit** `Show the donut window on Option+drag`
 
@@ -201,7 +201,7 @@ test('jobs', () => {
 - [ ] **Step 2:** `npx tsx --test src/donut/donut.test.ts` fails.
 - [ ] **Step 3: Implement** `slices.ts` and `hit.ts`. Ring: outer radius `size/2`, inner radius `0.36 * size/2`, six 60° sectors with JPG centred on the top. Accepted extensions are those in the `accept` list of `src/components/DropZone.tsx` (plus png, jpg, jpeg, gif, ico), minus pdf.
 - [ ] **Step 4:** Test passes.
-- [ ] **Step 5: Page.** `Donut.tsx` draws the ring from `SLICES`, centre shows the file count, hovered sector is highlighted (event position is physical: divide by `devicePixelRatio`). On `donut:drag-ended`, hide after 300 ms unless a `drop` arrived. Drop on `null` hides without processing.
+- [ ] **Step 5: Page.** `Donut.tsx` draws the ring from `SLICES`, centre shows the file count, hovered sector is highlighted (event position is already in logical points: use it as is). On `donut:drag-ended`, hide after 300 ms unless a `drop` arrived. Drop on `null` hides without processing.
 - [ ] **Step 6:** `npm run typecheck && npm run build` succeed and `dist/donut.html` exists.
 - [ ] **Step 7: Commit** `Add donut page with slices and hit testing`
 
