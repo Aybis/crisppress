@@ -86,6 +86,13 @@ pub fn run() {
             donut::donut_hide,
             donut::donut_process_file
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running CrispPress desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while running CrispPress desktop application")
+        .run(|_app, _event| {
+            // Clicking the Dock icon brings the hidden window back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                donut::tray::show_main(_app);
+            }
+        });
 }

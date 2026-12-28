@@ -1,4 +1,5 @@
 pub mod run;
+pub mod tray;
 pub mod drag_watch;
 pub mod naming;
 pub mod window;
@@ -14,6 +15,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
         window::create(app)?;
+        tray::create(app)?;
         drag_watch::start(app.handle().clone());
     }
     Ok(())
