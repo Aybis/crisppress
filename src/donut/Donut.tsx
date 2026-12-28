@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { formatBytes } from '../utils/format';
 import { INNER_RATIO, sliceAt } from './hit';
+import { createQueue, FileResult, Tally } from './queue';
 import { SLICES, SliceId } from './slices';
 
 export const SIZE = 320;
@@ -30,25 +32,65 @@ function sector(index: number): string {
   ].join(' ');
 }
 
+const FADE_MS = 300;
+const RESULT_MS = 2500;
+
 export default function Donut() {
   const [hover, setHover] = useState<SliceId | null>(null);
   const [count, setCount] = useState(0);
+  const [status, setStatus] = useState<{ tally: Tally; busy: boolean } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [fading, setFading] = useState(false);
   const dropped = useRef(false);
+  const queue = useRef<ReturnType<typeof createQueue>>(null);
+
+  queue.current ??= createQueue(
+    (path, job) => invoke<FileResult>('donut_process_file', { path, ...job }),
+    (tally, busy) => setStatus({ tally, busy })
+  );
+
+  const dismiss = () => {
+    hide();
+    queue.current!.reset();
+    setStatus(null);
+    setFading(false);
+  };
+
+  // A finished result fades away by itself unless something failed.
+  useEffect(() => {
+    setFading(false);
+    if (!status || status.busy || dragging || status.tally.failed.length > 0) return;
+    const fade = window.setTimeout(() => setFading(true), RESULT_MS);
+    const gone = window.setTimeout(dismiss, RESULT_MS + FADE_MS);
+    return () => {
+      window.clearTimeout(fade);
+      window.clearTimeout(gone);
+    };
+  }, [status, dragging]);
+
+  // Listeners subscribe once, so they read the latest status through a ref.
+  const statusRef = useRef(status);
+  statusRef.current = status;
 
   useEffect(() => {
     let timer = 0;
-    const reset = () => {
-      window.clearTimeout(timer);
-      dropped.current = false;
-      setHover(null);
-      setCount(0);
+    const endDrag = () => {
+      setDragging(false);
+      // With nothing to report the panel goes; otherwise it shows the progress again.
+      if (!statusRef.current) hide();
     };
 
     const unlisten = [
-      listen('donut:drag-started', reset),
+      listen('donut:drag-started', () => {
+        window.clearTimeout(timer);
+        dropped.current = false;
+        setHover(null);
+        setCount(0);
+        setDragging(true);
+      }),
       listen('donut:drag-ended', () => {
-        // The mouse-up is seen before the drop arrives, so wait before hiding.
-        timer = window.setTimeout(() => !dropped.current && hide(), 300);
+        // The mouse-up is seen before the drop arrives, so wait before closing.
+        timer = window.setTimeout(() => !dropped.current && endDrag(), 300);
       }),
       getCurrentWebview().onDragDropEvent(({ payload }) => {
         if (payload.type === 'leave') {
@@ -64,7 +106,9 @@ export default function Donut() {
         }
         dropped.current = true;
         setHover(null);
-        hide();
+        if (!slice) return endDrag();
+        setDragging(false);
+        queue.current!.add(slice, payload.paths);
       }),
     ];
     return () => {
@@ -72,6 +116,31 @@ export default function Donut() {
       unlisten.forEach((p) => void p.then((off) => off()));
     };
   }, []);
+
+  if (status && !dragging) {
+    const { tally, busy } = status;
+    const names = (list: string[]) => list.slice(0, 2).join(', ') + (list.length > 2 ? ` +${list.length - 2}` : '');
+    return (
+      <div
+        className="result"
+        style={{ width: SIZE - 40, height: SIZE - 40, opacity: fading ? 0 : 1, transition: `opacity ${FADE_MS}ms` }}
+        onClick={() => !busy && dismiss()}
+      >
+        {busy ? (
+          <strong>{tally.done + 1}/{tally.total}</strong>
+        ) : (
+          <>
+            <strong>{tally.saved} saved</strong>
+            {tally.savedBytes > 0 && <span>{formatBytes(tally.savedBytes)} smaller</span>}
+            {tally.small > 0 && <span>{tally.small} already small</span>}
+            {tally.failed.length > 0 && <span className="failed">Failed: {names(tally.failed)}</span>}
+            {tally.skipped.length > 0 && <span>Skipped: {names(tally.skipped)}</span>}
+            {tally.failed.length > 0 && <span>Click to close</span>}
+          </>
+        )}
+      </div>
+    );
+  }
 
   return (
     <svg width={SIZE} height={SIZE} viewBox={`0 0 ${SIZE} ${SIZE}`}>

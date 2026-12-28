@@ -7,6 +7,14 @@
       html, body { margin: 0; overflow: hidden; background: transparent; }
       body { font-family: -apple-system, system-ui, sans-serif; user-select: none; cursor: default; }
       svg { display: block; }
+      .result {
+        margin: 20px; padding: 0 30px; box-sizing: border-box; border-radius: 50%;
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+        background: #fff; border: 2px solid #d9d9e0; color: #111318;
+        font-size: 13px; text-align: center; overflow-wrap: anywhere;
+      }
+      .result strong { font-size: 22px; }
+      .result .failed { color: #c0262d; }
     </style>
   </head>
   <body>

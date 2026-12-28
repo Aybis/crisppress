@@ -83,7 +83,8 @@ pub fn run() {
             compress_image,
             export_combined_pdf,
             save_file_bytes,
-            donut::donut_hide
+            donut::donut_hide,
+            donut::donut_process_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running CrispPress desktop application");
