@@ -16,6 +16,7 @@ import { CompareViewer } from './components/CompareViewer';
 import { ControlPanel } from './components/ControlPanel';
 import { PdfImportModal } from './components/PdfImportModal';
 import { compressFileApi } from './utils/api';
+import { CROP_KEYS } from '../shared/photo';
 import {
   buildOutputFilename,
   exportItemsAsCombinedPdf,
@@ -353,9 +354,11 @@ export default function App() {
   const handleChangeOptions = useCallback(
     (patch: Partial<CompressionOptions>) => {
       if (patch.format) setUserCustomizedFormat(true);
-      setGlobalOptions((prev) => ({ ...prev, ...patch }));
+      // A crop position belongs to one photo, whatever "apply to all" says.
+      const isCrop = CROP_KEYS.some((key) => key in patch);
+      if (!isCrop) setGlobalOptions((prev) => ({ ...prev, ...patch }));
 
-      const targetIds = applyToAll
+      const targetIds = applyToAll && !isCrop
         ? itemsRef.current.map((it) => it.id)
         : selectedItem
           ? [selectedItem.id]
@@ -596,7 +599,7 @@ export default function App() {
           />
 
           <div className="flex-1 flex flex-col md:flex-row min-h-0 min-w-0 overflow-hidden">
-            {selectedItem && <CompareViewer item={selectedItem} />}
+            {selectedItem && <CompareViewer item={selectedItem} onChangeOptions={handleChangeOptions} />}
 
             {selectedItem && (
               <ControlPanel

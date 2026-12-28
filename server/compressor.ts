@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, extname } from 'node:path';
+import { cropRect, photoPixels } from '../shared/photo';
 import {
   CompressionMeta,
   CompressionOptions,
@@ -93,6 +94,24 @@ function buildPipeline(
   let targetW: number | undefined;
   let targetH: number | undefined;
   let didResize = false;
+
+  if (options.resizeMode === 'photo') {
+    // origWidth/origHeight must already be EXIF-oriented, like the rotated pixels.
+    const target = photoPixels(options);
+    const r = cropRect(
+      { width: origWidth, height: origHeight },
+      target,
+      options.cropZoom,
+      options.cropX,
+      options.cropY
+    );
+    pipeline
+      .extract({ left: r.x, top: r.y, width: r.width, height: r.height })
+      .resize({ ...target, fit: 'fill', kernel: sharp.kernel.lanczos3 })
+      .withMetadata({ density: options.dpi });
+    if (options.sharpenOnResize) pipeline.sharpen({ sigma: 0.55, m1: 0.4, m2: 1.4 });
+    return { pipeline, didResize: true };
+  }
 
   if (options.resizeMode === 'percentage') {
     const pct = clamp(options.scalePercent, 10, 100);
@@ -383,7 +402,7 @@ export async function compressImage(
       finalHeight = fullRes.bestMatch.height;
       resolvedQuality = fullRes.bestMatch.q;
       targetMet = true;
-    } else if (options.allowAutoScaleForTarget) {
+    } else if (options.allowAutoScaleForTarget && options.resizeMode !== 'photo') {
       // Gently step down scale while searching for best quality
       let found = false;
       let lastSmallest = fullRes.smallestAttempt!;

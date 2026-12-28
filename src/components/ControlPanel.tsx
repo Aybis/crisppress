@@ -27,6 +27,8 @@ import type { QueueItem } from '../types';
 import { formatBytes } from '../utils/format';
 import { isTauriRuntime } from '../utils/tauri';
 
+import { PhotoSizePanel } from './PhotoSizePanel';
+
 interface ControlPanelProps {
   item: QueueItem;
   totalItems: number;
@@ -348,12 +350,13 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-3 gap-1 rounded-xl bg-zinc-100 p-1 text-xs">
+          <div className="grid grid-cols-4 gap-1 rounded-xl bg-zinc-100 p-1 text-xs">
             {(
               [
                 { id: 'original', label: 'Original' },
                 { id: 'percentage', label: 'Scale %' },
                 { id: 'maxDimensions', label: 'Max W×H' },
+                { id: 'photo', label: 'Pas Foto' },
               ] as Array<{ id: ResizeMode; label: string }>
             ).map((m) => (
               <button
@@ -439,6 +442,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 ))}
               </div>
             </div>
+          )}
+
+          {opts.resizeMode === 'photo' && (
+            <PhotoSizePanel options={opts} onChange={onChangeOptions} />
           )}
 
           {opts.resizeMode !== 'original' && (

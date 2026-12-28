@@ -1,5 +1,7 @@
 mod compressor;
+mod donut;
 mod pdf_writer;
+mod photo;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -68,13 +70,29 @@ async fn save_file_bytes(path: String, data_base64: String) -> Result<(), String
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    builder
+        .setup(|app| {
+            donut::setup(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             compress_image,
             export_combined_pdf,
-            save_file_bytes
+            save_file_bytes,
+            donut::donut_hide,
+            donut::donut_process_file
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running CrispPress desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while running CrispPress desktop application")
+        .run(|_app, _event| {
+            // Clicking the Dock icon brings the hidden window back.
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                donut::tray::show_main(_app);
+            }
+        });
 }

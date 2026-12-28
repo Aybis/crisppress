@@ -13,44 +13,48 @@ import {
 } from 'lucide-react';
 import type { QueueItem } from '../types';
 import { formatBytes } from '../utils/format';
+import type { CompressionOptions } from '../../shared/types';
+import { CropEditor } from './CropEditor';
+import { useZoomPan } from './useZoomPan';
 
 interface CompareViewerProps {
   item: QueueItem;
+  onChangeOptions: (patch: Partial<CompressionOptions>) => void;
 }
 
 type ViewMode = 'split' | 'side' | 'output';
-type ZoomMode = 'fit' | '50' | '100' | '200';
 type BackdropMode = 'checker' | 'light' | 'dark';
 
-export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
+export const CompareViewer: React.FC<CompareViewerProps> = ({ item, onChangeOptions }) => {
   const [viewMode, setViewMode] = useState<ViewMode>('split');
-  const [zoom, setZoom] = useState<ZoomMode>('fit');
   const [backdrop, setBackdrop] = useState<BackdropMode>('checker');
   const [splitPct, setSplitPct] = useState(50);
+  const [showResult, setShowResult] = useState(false);
+  // A cropped output no longer lines up with the original, so pas foto mode
+  // swaps the comparison views for the crop frame and the finished photo.
+  const isPhoto = item.options.resizeMode === 'photo';
 
-  const stageRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
 
-  const updateSplitFromClientX = (clientX: number) => {
-    const el = stageRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const pct = ((clientX - rect.left) / rect.width) * 100;
+  const { ref: canvasRef, view, pane, zoom, reset, panHandlers, transform } = useZoomPan(`${item.id}:${viewMode}:${showResult}`);
+
+  // Only the handle moves the divider; dragging anywhere else pans.
+  const handleSplitDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    draggingRef.current = true;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleSplitMove = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const stage = e.currentTarget.parentElement;
+    if (!draggingRef.current || !stage) return;
+    const rect = stage.getBoundingClientRect();
+    const pct = ((e.clientX - rect.left) / rect.width) * 100;
     setSplitPct(Math.max(1, Math.min(99, pct)));
   };
 
-  const handlePointerDown = (e: React.PointerEvent) => {
-    draggingRef.current = true;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    updateSplitFromClientX(e.clientX);
-  };
-
-  const handlePointerMove = (e: React.PointerEvent) => {
-    if (!draggingRef.current) return;
-    updateSplitFromClientX(e.clientX);
-  };
-
-  const handlePointerUp = () => {
+  const handleSplitUp = () => {
     draggingRef.current = false;
   };
 
@@ -66,14 +70,25 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
   const canRenderOutput = Boolean(outputSrc);
   const savedPositive = (meta?.savedPercent ?? 0) >= 0;
 
-  const imgZoomStyle: React.CSSProperties =
-    zoom === 'fit'
-      ? { maxWidth: '100%', maxHeight: '100%', width: 'auto', height: 'auto' }
-      : {
-          width: meta ? `${Math.round((meta.originalWidth * Number(zoom)) / 100)}px` : undefined,
-          maxWidth: 'none',
-          maxHeight: 'none',
-        };
+  // Screen pixels per source pixel when the image is fitted to its pane.
+  const fitRatio =
+    meta && pane.width
+      ? Math.min(pane.width / meta.originalWidth, pane.height / meta.originalHeight)
+      : 0;
+  const zoomLabel = `${Math.round(view.scale * (fitRatio || 1) * 100)}%`;
+
+  const zoomImage = (src: string, alt: string) => (
+    <img
+      src={src}
+      alt={alt}
+      draggable={false}
+      style={{ transform }}
+      className="w-full h-full object-contain block pointer-events-none"
+    />
+  );
+  const paneClass = `relative select-none overflow-hidden rounded-xl border border-zinc-300/80 shadow-sm ${backdropClass} ${
+    view.scale > 1 ? 'cursor-grab active:cursor-grabbing' : ''
+  }`;
 
   return (
     <div className="flex-1 flex flex-col min-w-0 bg-studio-dots relative overflow-hidden">
@@ -127,8 +142,25 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
 
         {/* Right: View controls */}
         <div className="flex items-center gap-2">
+          {isPhoto && (
+            <div className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70">
+              {[false, true].map((result) => (
+                <button
+                  key={String(result)}
+                  type="button"
+                  onClick={() => setShowResult(result)}
+                  className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                    showResult === result ? 'bg-white text-zinc-950 shadow-xs' : 'text-zinc-600'
+                  }`}
+                >
+                  {result ? 'Hasil' : 'Atur Crop'}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* View mode */}
-          <div className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70">
+          <div hidden={isPhoto} className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70">
             <button
               type="button"
               onClick={() => setViewMode('split')}
@@ -170,20 +202,25 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
             </button>
           </div>
 
-          {/* Zoom controls */}
-          <div className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70 text-xs font-mono-num">
-            {(['fit', '50', '100', '200'] as ZoomMode[]).map((z) => (
+          {/* Zoom controls (the crop editor has its own) */}
+          <div
+            hidden={isPhoto && !showResult}
+            className="inline-flex items-center rounded-lg bg-zinc-100 p-0.5 border border-zinc-200/70 text-xs font-mono-num"
+          >
+            {[
+              { label: 'Fit', title: 'Fit to panel', run: reset },
+              { label: '−', title: 'Zoom out', run: () => zoom((s) => s / 1.5) },
+              { label: zoomLabel, title: 'Actual size (100%)', run: () => zoom(() => 1 / (fitRatio || 1)) },
+              { label: '+', title: 'Zoom in', run: () => zoom((s) => s * 1.5) },
+            ].map((b, i) => (
               <button
-                key={z}
+                key={i}
                 type="button"
-                onClick={() => setZoom(z)}
-                className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${
-                  zoom === z
-                    ? 'bg-white text-zinc-950 shadow-xs font-semibold'
-                    : 'text-zinc-600 hover:text-zinc-900'
-                }`}
+                title={b.title}
+                onClick={b.run}
+                className="px-2 py-1 rounded-md min-w-7 text-zinc-600 hover:text-zinc-900 hover:bg-white transition-colors cursor-pointer"
               >
-                {z === 'fit' ? 'Fit' : `${z}%`}
+                {b.label}
               </button>
             ))}
           </div>
@@ -225,12 +262,18 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
       </div>
 
       {/* Main Canvas Stage */}
-      <div className="flex-1 overflow-auto flex items-center justify-center p-5 sm:p-8 relative">
+      <div ref={canvasRef} className="flex-1 min-h-0 overflow-hidden flex items-center justify-center p-5 sm:p-8 relative">
         {item.status === 'error' ? (
           <div className="max-w-md rounded-2xl bg-white border border-red-200 p-6 text-center shadow-sm">
             <AlertCircle className="w-8 h-8 text-red-500 mx-auto mb-3" />
             <h3 className="text-sm font-semibold text-zinc-900">Compression failed</h3>
             <p className="mt-1 text-xs text-zinc-600">{item.error || 'Unknown error occurred.'}</p>
+          </div>
+        ) : isPhoto && !showResult ? (
+          <CropEditor key={item.id} item={item} onChange={onChangeOptions} />
+        ) : isPhoto && outputSrc ? (
+          <div data-zoom-pane {...panHandlers} className={`${paneClass} w-full h-full`} style={{ touchAction: 'none' }}>
+            {zoomImage(outputSrc, 'Hasil pas foto')}
           </div>
         ) : meta && meta.format === 'tiff' && !canRenderOutput ? (
           <div className="max-w-lg w-full rounded-2xl bg-white border border-zinc-200 p-6 shadow-sm text-center">
@@ -253,45 +296,30 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
             </div>
           </div>
         ) : viewMode === 'split' ? (
-          <div
-            ref={stageRef}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            className={`relative select-none rounded-xl overflow-hidden shadow-lg border border-zinc-300/80 cursor-ew-resize ${backdropClass} ${
-              zoom === 'fit' ? 'max-w-full max-h-full flex items-center justify-center' : ''
-            }`}
-            style={{ touchAction: 'none' }}
-          >
+          <div data-zoom-pane {...panHandlers} className={`${paneClass} w-full h-full`} style={{ touchAction: 'none' }}>
             {/* Base layer: Compressed output (or original while first compressing) */}
-            <img
-              src={outputSrc || item.originalUrl}
-              alt="Compressed preview"
-              draggable={false}
-              style={imgZoomStyle}
-              className="block object-contain pointer-events-none"
-            />
+            {zoomImage(outputSrc || item.originalUrl, 'Compressed preview')}
 
-            {/* Top clipped layer: Original */}
+            {/* Top layer: Original, clipped in pane space so the divider stays on screen */}
             <div
-              className="absolute inset-0 overflow-hidden pointer-events-none"
+              className={`absolute inset-0 overflow-hidden pointer-events-none ${backdropClass}`}
               style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
             >
-              <img
-                src={item.originalUrl}
-                alt="Original"
-                draggable={false}
-                className="w-full h-full object-contain block"
-              />
+              {zoomImage(item.originalUrl, 'Original')}
             </div>
 
             {/* Split divider handle */}
             <div
-              className="absolute top-0 bottom-0 w-0.5 bg-white shadow-[0_0_8px_rgba(0,0,0,0.45)] pointer-events-none"
-              style={{ left: `${splitPct}%` }}
+              onPointerDown={handleSplitDown}
+              onPointerMove={handleSplitMove}
+              onPointerUp={handleSplitUp}
+              onPointerCancel={handleSplitUp}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="absolute top-0 bottom-0 w-6 -translate-x-1/2 cursor-ew-resize"
+              style={{ left: `${splitPct}%`, touchAction: 'none' }}
             >
-              <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-zinc-900 shadow-md border border-zinc-300 flex items-center justify-center">
+              <div className="absolute top-0 bottom-0 left-1/2 w-0.5 -translate-x-1/2 bg-white shadow-[0_0_8px_rgba(0,0,0,0.45)]" />
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white text-zinc-900 shadow-md border border-zinc-300 flex items-center justify-center">
                 <SplitSquareHorizontal className="w-4 h-4" />
               </div>
             </div>
@@ -314,50 +342,32 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
             </div>
           </div>
         ) : viewMode === 'side' ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 w-full h-full items-center">
-            <div className="flex flex-col items-center gap-2 max-h-full">
-              <span className="text-xs font-medium text-zinc-600 font-mono-num">
-                Original · {formatBytes(meta?.originalSize ?? item.originalSize)}
-              </span>
-              <div
-                className={`rounded-xl overflow-hidden border border-zinc-300/80 shadow-sm ${backdropClass} max-h-[calc(100vh-220px)] flex items-center justify-center`}
-              >
-                <img
-                  src={item.originalUrl}
-                  alt="Original"
-                  style={imgZoomStyle}
-                  className="block object-contain"
-                />
+          <div className="grid grid-cols-1 md:grid-cols-2 auto-rows-fr gap-4 w-full h-full min-h-0">
+            {[
+              {
+                title: `Original · ${formatBytes(meta?.originalSize ?? item.originalSize)}`,
+                src: item.originalUrl,
+                alt: 'Original',
+              },
+              {
+                title: meta
+                  ? `${meta.format.toUpperCase()} · ${formatBytes(meta.compressedSize)}`
+                  : 'Compressed',
+                src: outputSrc || item.originalUrl,
+                alt: 'Compressed',
+              },
+            ].map((side) => (
+              <div key={side.alt} className="flex flex-col items-center gap-2 min-h-0 min-w-0">
+                <span className="text-xs font-medium text-zinc-700 font-mono-num">{side.title}</span>
+                <div data-zoom-pane {...panHandlers} className={`${paneClass} w-full flex-1 min-h-0`} style={{ touchAction: 'none' }}>
+                  {zoomImage(side.src, side.alt)}
+                </div>
               </div>
-            </div>
-            <div className="flex flex-col items-center gap-2 max-h-full">
-              <span className="text-xs font-medium text-zinc-900 font-mono-num">
-                {meta ? `${meta.format.toUpperCase()} · ${formatBytes(meta.compressedSize)}` : 'Compressed'}
-              </span>
-              <div
-                className={`rounded-xl overflow-hidden border border-zinc-300/80 shadow-sm ${backdropClass} max-h-[calc(100vh-220px)] flex items-center justify-center`}
-              >
-                <img
-                  src={outputSrc || item.originalUrl}
-                  alt="Compressed"
-                  style={imgZoomStyle}
-                  className="block object-contain"
-                />
-              </div>
-            </div>
+            ))}
           </div>
         ) : (
-          <div
-            className={`relative rounded-xl overflow-hidden shadow-lg border border-zinc-300/80 ${backdropClass} ${
-              zoom === 'fit' ? 'max-w-full max-h-full flex items-center justify-center' : ''
-            }`}
-          >
-            <img
-              src={outputSrc || item.originalUrl}
-              alt="Compressed output"
-              style={imgZoomStyle}
-              className="block object-contain"
-            />
+          <div data-zoom-pane {...panHandlers} className={`${paneClass} w-full h-full`} style={{ touchAction: 'none' }}>
+            {zoomImage(outputSrc || item.originalUrl, 'Compressed output')}
             {meta && (
               <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded-lg bg-zinc-950/75 backdrop-blur-md text-white text-[11px] font-medium flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -370,9 +380,9 @@ export const CompareViewer: React.FC<CompareViewerProps> = ({ item }) => {
       </div>
 
       {/* Subtle footer tip */}
-      {viewMode === 'split' && canRenderOutput && item.status !== 'error' && (
+      {!isPhoto && viewMode === 'split' && canRenderOutput && item.status !== 'error' && (
         <div className="px-4 py-1.5 bg-white/80 border-t border-zinc-200/70 text-[11px] text-zinc-500 flex items-center justify-between gap-3">
-          <span className="truncate">Drag across image to compare original vs compressed</span>
+          <span className="truncate">Geser garis untuk membandingkan · pinch / ⌘+scroll untuk zoom</span>
           <span className="font-mono-num whitespace-nowrap shrink-0">
             {item.pdfSourceFile
               ? `PDF p.${item.pdfPageNumber}/${item.pdfTotalPages} · ${item.pdfDpi ?? 200} DPI`

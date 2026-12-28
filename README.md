@@ -26,6 +26,12 @@ Built with Tauri 2, Rust (compression engine) and React.
 | ICO | Lossless RGBA PNG frame, scaled to fit 256 px |
 | PDF | Image embedded as a JPEG page |
 
+## Option+drag donut (macOS)
+
+Hold **Option** while dragging images in Finder, then drop them on a slice: JPG, PNG, WebP, PDF, Kompres or Pas 3x4. Results are saved next to the originals as `name-crisp.ext`; originals are never changed.
+
+CrispPress must be running. Closing its window keeps it in the menu bar, where the donut can also be switched off. Cmd+Q quits.
+
 ## Develop
 
 Requirements: Node.js, a Rust toolchain, and the [Tauri 2 prerequisites](https://tauri.app/start/prerequisites/) for your OS.

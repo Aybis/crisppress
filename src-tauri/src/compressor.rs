@@ -10,9 +10,10 @@ use image::{
     DynamicImage, ExtendedColorType, Frame, GenericImageView, ImageDecoder, ImageFormat,
     ImageReader, RgbImage,
 };
-use jpeg_encoder::{ColorType as JpegColorType, Encoder as JpegEncoder, SamplingFactor};
+use jpeg_encoder::{ColorType as JpegColorType, Density, Encoder as JpegEncoder, SamplingFactor};
 use serde::{Deserialize, Serialize};
 
+use crate::photo::{crop_rect, set_png_dpi};
 use crate::pdf_writer::{build_pdf_from_jpegs, PdfJpegPage};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -54,6 +55,53 @@ pub struct CompressionOptions {
     pub background_color: String,
     #[serde(default = "default_true")]
     pub strip_metadata: bool,
+    // Pas foto mode: exact output pixels plus the crop frame
+    #[serde(default)]
+    pub photo_width: f64,
+    #[serde(default)]
+    pub photo_height: f64,
+    #[serde(default = "default_cm")]
+    pub photo_unit: String,
+    #[serde(default = "default_dpi")]
+    pub dpi: u32,
+    #[serde(default = "default_one")]
+    pub crop_zoom: f64,
+    #[serde(default = "default_half")]
+    pub crop_x: f64,
+    #[serde(default = "default_half")]
+    pub crop_y: f64,
+}
+
+fn default_cm() -> String {
+    "cm".to_string()
+}
+fn default_dpi() -> u32 {
+    300
+}
+fn default_one() -> f64 {
+    1.0
+}
+fn default_half() -> f64 {
+    0.5
+}
+
+impl CompressionOptions {
+    fn is_photo(&self) -> bool {
+        self.resize_mode == "photo"
+    }
+
+    fn print_dpi(&self) -> Option<u32> {
+        self.is_photo().then(|| self.dpi.clamp(72, 1200))
+    }
+
+    fn photo_px(&self) -> (u32, u32) {
+        let dpi = self.dpi.clamp(72, 1200) as f64;
+        let px = |v: f64| {
+            let raw = if self.photo_unit == "px" { v } else { v / 2.54 * dpi };
+            raw.round().clamp(16.0, 12000.0) as u32
+        };
+        (px(self.photo_width), px(self.photo_height))
+    }
 }
 
 fn default_true() -> bool {
@@ -286,6 +334,23 @@ fn apply_resize(
     extra_scale_percent: Option<u32>,
 ) -> DynamicImage {
     let (orig_w, orig_h) = img.dimensions();
+    if options.is_photo() {
+        // Exact size is the point here: auto-scale is never applied, upscaling is allowed.
+        let (tw, th) = options.photo_px();
+        let (x, y, w, h) = crop_rect(
+            (orig_w, orig_h),
+            (tw, th),
+            options.crop_zoom,
+            options.crop_x,
+            options.crop_y,
+        );
+        let resized = img.crop_imm(x, y, w, h).resize_exact(tw, th, FilterType::Lanczos3);
+        return if options.sharpen_on_resize {
+            resized.unsharpen(0.55, 2)
+        } else {
+            resized
+        };
+    }
     let mut target_w = orig_w;
     let mut target_h = orig_h;
     let mut should_resize = false;
@@ -339,9 +404,14 @@ pub fn encode_jpeg_rgb(
     progressive: bool,
     chroma_444: bool,
     optimize_huffman: bool,
+    dpi: Option<u32>,
 ) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut encoder = JpegEncoder::new(&mut out, quality.clamp(1, 100));
+    if let Some(dpi) = dpi {
+        let dpi = dpi as u16;
+        encoder.set_density(Density::Inch { x: dpi, y: dpi });
+    }
     encoder.set_progressive(progressive);
     encoder.set_optimized_huffman_tables(optimize_huffman);
     encoder.set_sampling_factor(if chroma_444 {
@@ -581,6 +651,7 @@ fn encode_single(
                 options.progressive,
                 options.chroma_subsampling == "4:4:4",
                 options.use_mozjpeg,
+                options.print_dpi(),
             )?;
             Ok((bytes, w, h))
         }
@@ -594,6 +665,10 @@ fn encode_single(
                 options.png_effort,
                 options.strip_metadata,
             )?;
+            let bytes = match options.print_dpi() {
+                Some(dpi) => set_png_dpi(bytes, dpi),
+                None => bytes,
+            };
             Ok((bytes, w, h))
         }
         "webp" => {
@@ -647,11 +722,13 @@ fn encode_single(
                 false,
                 options.chroma_subsampling == "4:4:4",
                 true,
+                options.print_dpi(),
             )?;
             let pdf = build_pdf_from_jpegs(&[PdfJpegPage {
                 jpeg_bytes,
                 width: w,
                 height: h,
+                dpi: options.print_dpi(),
             }])?;
             Ok((pdf, w, h))
         }
@@ -751,7 +828,7 @@ pub fn compress_image_bytes(
             final_h = h;
             resolved_quality = q;
             target_met = Some(true);
-        } else if options.allow_auto_scale_for_target {
+        } else if options.allow_auto_scale_for_target && !options.is_photo() {
             let mut found = false;
             let mut last_smallest = smallest_full;
             for pct in [85u32, 72, 60, 48, 36, 25] {
@@ -832,11 +909,12 @@ pub fn build_combined_pdf(raw_images: &[Vec<u8>]) -> Result<Vec<u8>, String> {
         let img = decode_any_image(bytes, &format!("page-{idx}.png"))?;
         let (w, h) = img.dimensions();
         let rgb = flatten_to_rgb(&img, [255, 255, 255]);
-        let jpeg_bytes = encode_jpeg_rgb(&rgb, 88, false, false, true)?;
+        let jpeg_bytes = encode_jpeg_rgb(&rgb, 88, false, false, true, None)?;
         pages.push(PdfJpegPage {
             jpeg_bytes,
             width: w,
             height: h,
+            dpi: None,
         });
     }
     build_pdf_from_jpegs(&pages)
@@ -884,6 +962,13 @@ mod tests {
             avif_effort: 4,
             background_color: "#FFFFFF".to_string(),
             strip_metadata: true,
+            photo_width: 3.0,
+            photo_height: 4.0,
+            photo_unit: "cm".to_string(),
+            dpi: 300,
+            crop_zoom: 1.0,
+            crop_x: 0.5,
+            crop_y: 0.5,
         }
     }
 
@@ -931,6 +1016,34 @@ mod tests {
             out.bytes.len(),
             uncompressed
         );
+    }
+
+    #[test]
+    fn test_photo_mode_gives_exact_print_size() {
+        let raw = sample_png_bytes();
+        for fmt in ["png", "jpeg", "pdf"] {
+            let mut opts = base_opts(fmt);
+            opts.resize_mode = "photo".to_string();
+            let out = compress_image_bytes(&raw, "sample.png", &opts, None).unwrap();
+            // 3x4 cm at 300 DPI, upscaled from a 400px-high source
+            assert_eq!((out.meta.width, out.meta.height), (354, 472), "{fmt}");
+            match fmt {
+                "jpeg" => assert_eq!(&out.bytes[13..18], &[1, 1, 44, 1, 44], "JFIF density"),
+                "png" => assert!(out.bytes.windows(4).any(|w| w == b"pHYs")),
+                _ => assert!(String::from_utf8_lossy(&out.bytes).contains("/MediaBox [0 0 84.96 113.28]")),
+            }
+        }
+    }
+
+    #[test]
+    fn test_photo_size_survives_target_mode() {
+        let raw = sample_png_bytes();
+        let mut opts = base_opts("jpeg");
+        opts.resize_mode = "photo".to_string();
+        opts.preset = "target".to_string();
+        opts.target_size_kb = Some(4.0);
+        let out = compress_image_bytes(&raw, "sample.png", &opts, None).unwrap();
+        assert_eq!((out.meta.width, out.meta.height), (354, 472));
     }
 
     #[test]
