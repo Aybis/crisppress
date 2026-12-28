@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createQueue, Tally } from './queue';
+import { createQueue, isSuccess, Tally } from './queue';
 
 test('runs one at a time, keeps going after a failure, and accepts more files mid-run', async () => {
   let running = 0;
@@ -31,4 +31,12 @@ test('runs one at a time, keeps going after a failure, and accepts more files mi
   queue.add('jpg', ['/a/one.png']);
   await queue.idle();
   assert.equal(last.total, 1);
+});
+
+test('success needs a saved file and no failure', () => {
+  const tally = (patch: Partial<Tally>): Tally => ({ total: 1, done: 1, saved: 0, savedBytes: 0, small: 0, failed: [], skipped: [], ...patch });
+  assert.equal(isSuccess(tally({ saved: 2, skipped: ['doc.pdf'] })), true);
+  assert.equal(isSuccess(tally({ saved: 1, failed: ['x.png: read only'] })), false);
+  assert.equal(isSuccess(tally({ small: 1 })), false);
+  assert.equal(isSuccess(tally({ skipped: ['doc.pdf'] })), false);
 });

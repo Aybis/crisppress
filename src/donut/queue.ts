@@ -16,6 +16,9 @@ export interface Tally {
 
 const empty = (): Tally => ({ total: 0, done: 0, saved: 0, savedBytes: 0, small: 0, failed: [], skipped: [] });
 
+/** Something was written and nothing went wrong. */
+export const isSuccess = (tally: Tally) => tally.saved > 0 && tally.failed.length === 0;
+
 /** One file at a time; drops made while busy join the end. */
 export function createQueue(
   process: (path: string, job: Job) => Promise<FileResult>,

@@ -4,13 +4,23 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { formatBytes } from '../utils/format';
 import { INNER_RATIO, sliceAt } from './hit';
-import { createQueue, FileResult, Tally } from './queue';
+import { createQueue, FileResult, isSuccess, Tally } from './queue';
 import { SLICES, SliceId } from './slices';
 
 export const SIZE = 320;
 const R = SIZE / 2;
 
 const hide = () => void invoke('donut_hide');
+
+/** A circle that draws itself, then the tick. */
+function SuccessCheck() {
+  return (
+    <svg className="check" width={76} height={76} viewBox="0 0 52 52" role="img" aria-label="Success">
+      <circle cx={26} cy={26} r={24} pathLength={1} />
+      <path d="M15 27 l8 8 l15 -16" pathLength={1} />
+    </svg>
+  );
+}
 
 function point(angle: number, radius: number): [number, number] {
   const rad = (angle * Math.PI) / 180;
@@ -130,6 +140,7 @@ export default function Donut() {
           <strong>{tally.done + 1}/{tally.total}</strong>
         ) : (
           <>
+            {isSuccess(tally) && <SuccessCheck />}
             <strong>{tally.saved} saved</strong>
             {tally.savedBytes > 0 && <span>{formatBytes(tally.savedBytes)} smaller</span>}
             {tally.small > 0 && <span>{tally.small} already small</span>}
