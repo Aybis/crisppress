@@ -70,12 +70,20 @@ async fn save_file_bytes(path: String, data_base64: String) -> Result<(), String
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    builder
+        .setup(|app| {
+            donut::setup(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             compress_image,
             export_combined_pdf,
-            save_file_bytes
+            save_file_bytes,
+            donut::donut_hide
         ])
         .run(tauri::generate_context!())
         .expect("error while running CrispPress desktop application");

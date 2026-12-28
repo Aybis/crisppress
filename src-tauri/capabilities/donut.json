@@ -1,0 +1,6 @@
+{
+  "identifier": "donut",
+  "description": "Donut overlay window",
+  "windows": ["donut"],
+  "permissions": ["core:default"]
+}
